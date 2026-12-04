@@ -12,6 +12,7 @@ find_package(Qt6 6.7.3 REQUIRED COMPONENTS Widgets Sql)
 qt_add_executable(QtSQLClinicSystem
     main.cpp
     databasemanager.h databasemanager.cpp
+    mainwindow.h mainwindow.cpp
 )
 
 target_link_libraries(QtSQLClinicSystem PRIVATE Qt6::Widgets Qt6::Sql)

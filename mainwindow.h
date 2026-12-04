@@ -1,0 +1,44 @@
+#ifndef MAINWINDOW_H
+#define MAINWINDOW_H
+
+#include <QMainWindow>
+
+class DatabaseManager;
+class QStackedWidget;
+class QLineEdit;
+class QLabel;
+class QPushButton;
+
+class MainWindow : public QMainWindow
+{
+    Q_OBJECT
+public:
+    explicit MainWindow(DatabaseManager *database, QWidget *parent = nullptr);
+
+private slots:
+    void handleLogin();
+    void openPatients();
+    void logout();
+
+private:
+    QWidget *createLoginPage();
+    QWidget *createHomePage();
+    QWidget *createPatientPage();
+    void showDatabaseError(const QString &operation, const QString &detail);
+
+    DatabaseManager *m_database;
+    QStackedWidget *m_stack;
+    QWidget *m_loginPage;
+    QWidget *m_homePage;
+    QWidget *m_patientPage;
+
+    QLineEdit *m_usernameEdit;
+    QLineEdit *m_passwordEdit;
+    QLabel *m_loginMessage;
+    QLabel *m_welcomeLabel;
+
+    QString m_currentUserId;
+    QString m_currentFullName;
+};
+
+#endif // MAINWINDOW_H

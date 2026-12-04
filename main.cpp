@@ -1,7 +1,7 @@
 #include "databasemanager.h"
+#include "mainwindow.h"
 
 #include <QApplication>
-#include <QMainWindow>
 #include <QMessageBox>
 #include <QSqlDatabase>
 
@@ -20,9 +20,7 @@ int main(int argc, char *argv[])
         return 1;
     }
 
-    QMainWindow window;
-    window.setWindowTitle(QStringLiteral("医院诊疗系统"));
-    window.resize(900, 600);
+    MainWindow window(&database);
     window.show();
     return app.exec();
 }
