@@ -1,0 +1,9 @@
+/build/
+cmake-build-*/
+*.user
+*.user.*
+*.db
+*.sqlite
+*.sqlite3
+.DS_Store
+/.qtcreator/
