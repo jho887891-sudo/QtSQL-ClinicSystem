@@ -3,15 +3,23 @@
 #include "databasemanager.h"
 
 #include <QAction>
+#include <QAbstractItemView>
 #include <QFormLayout>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QSortFilterProxyModel>
+#include <QSqlError>
+#include <QSqlTableModel>
+#include <QStringList>
 #include <QStackedWidget>
+#include <QTableView>
 #include <QToolBar>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QGridLayout>
 #include <QFrame>
 #include <QStatusBar>
 
@@ -31,7 +39,12 @@ MainWindow::MainWindow(DatabaseManager *database, QWidget *parent)
       m_usernameEdit(nullptr),
       m_passwordEdit(nullptr),
       m_loginMessage(nullptr),
-      m_welcomeLabel(nullptr)
+      m_welcomeLabel(nullptr),
+      m_patientCountLabel(nullptr),
+      m_searchEdit(nullptr),
+      m_patientView(nullptr),
+      m_patientModel(nullptr),
+      m_proxyModel(nullptr)
 {
     setWindowTitle(QStringLiteral("医院诊疗系统——患者信息管理"));
     resize(1120, 720);
@@ -47,6 +60,7 @@ MainWindow::MainWindow(DatabaseManager *database, QWidget *parent)
     setCentralWidget(m_stack);
     m_stack->setCurrentWidget(m_loginPage);
 
+    setupPatientModel();
     statusBar()->showMessage(QStringLiteral("数据库：%1").arg(m_database->databasePath()));
 }
 
@@ -178,13 +192,80 @@ QWidget *MainWindow::createPatientPage()
     toolbar->setMovable(false);
     toolbar->setToolButtonStyle(Qt::ToolButtonTextOnly);
     QAction *backAction = toolbar->addAction(QStringLiteral("返回首页"));
+    toolbar->addSeparator();
+    QAction *refreshAction = toolbar->addAction(QStringLiteral("刷新"));
+    toolbar->addSeparator();
+    toolbar->addWidget(new QLabel(QStringLiteral("查询："), toolbar));
+    m_searchEdit = new QLineEdit(toolbar);
+    m_searchEdit->setClearButtonEnabled(true);
+    m_searchEdit->setPlaceholderText(QStringLiteral("姓名 / 身份证号 / 电话"));
+    m_searchEdit->setMinimumWidth(220);
+    toolbar->addWidget(m_searchEdit);
+
+    m_patientView = new QTableView(page);
+    m_patientView->setAlternatingRowColors(true);
+    m_patientView->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_patientView->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_patientView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_patientView->setSortingEnabled(true);
+    m_patientView->horizontalHeader()->setStretchLastSection(true);
+    m_patientView->verticalHeader()->setVisible(false);
+    m_patientView->setStyleSheet(QStringLiteral(
+        "QTableView { gridline-color:#e2e8f0; selection-background-color:#d9eaf7; }"));
+
+    m_patientCountLabel = new QLabel(QStringLiteral("共 0 条记录"), page);
+    m_patientCountLabel->setStyleSheet(QStringLiteral("color:#5d6d7e; padding:4px;"));
+
     layout->addWidget(toolbar);
-    auto *title = new QLabel(QStringLiteral("患者信息管理"), page);
-    title->setAlignment(Qt::AlignCenter);
-    layout->addWidget(title, 1);
+    layout->addWidget(m_patientView, 1);
+    layout->addWidget(m_patientCountLabel);
 
     connect(backAction, &QAction::triggered, this, [this]() { m_stack->setCurrentWidget(m_homePage); });
+    connect(refreshAction, &QAction::triggered, this, &MainWindow::refreshPatients);
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (m_proxyModel) {
+            m_proxyModel->setFilterFixedString(text.trimmed());
+            updatePatientCount();
+        }
+    });
     return page;
+}
+
+void MainWindow::setupPatientModel()
+{
+    m_patientModel = new QSqlTableModel(this, m_database->database());
+    m_patientModel->setTable(QStringLiteral("Patient"));
+    m_patientModel->setSort(2, Qt::AscendingOrder);
+
+    const QStringList headers = {
+        QStringLiteral("内部编号"), QStringLiteral("身份证号"), QStringLiteral("患者姓名"),
+        QStringLiteral("性别"), QStringLiteral("出生日期"), QStringLiteral("身高(cm)"),
+        QStringLiteral("体重(kg)"), QStringLiteral("联系电话"), QStringLiteral("年龄"),
+        QStringLiteral("创建时间")
+    };
+    for (int i = 0; i < headers.size(); ++i)
+        m_patientModel->setHeaderData(i, Qt::Horizontal, headers.at(i));
+
+    if (!m_patientModel->select())
+        showDatabaseError(QStringLiteral("加载患者列表"), m_patientModel->lastError().text());
+
+    m_proxyModel = new QSortFilterProxyModel(this);
+    m_proxyModel->setSourceModel(m_patientModel);
+    m_proxyModel->setFilterKeyColumn(-1);
+    m_proxyModel->setFilterCaseSensitivity(Qt::CaseInsensitive);
+    m_patientView->setModel(m_proxyModel);
+    m_patientView->hideColumn(0);
+    m_patientView->hideColumn(9);
+    m_patientView->setColumnWidth(1, 190);
+    m_patientView->setColumnWidth(2, 120);
+    m_patientView->setColumnWidth(3, 70);
+    m_patientView->setColumnWidth(4, 110);
+    m_patientView->setColumnWidth(5, 90);
+    m_patientView->setColumnWidth(6, 90);
+    m_patientView->setColumnWidth(7, 130);
+    m_patientView->setColumnWidth(8, 65);
+
+    updatePatientCount();
 }
 
 void MainWindow::handleLogin()
@@ -222,6 +303,7 @@ void MainWindow::handleLogin()
 
 void MainWindow::openPatients()
 {
+    refreshPatients();
     m_stack->setCurrentWidget(m_patientPage);
 }
 
@@ -232,6 +314,28 @@ void MainWindow::logout()
     m_currentFullName.clear();
     m_passwordEdit->clear();
     m_stack->setCurrentWidget(m_loginPage);
+}
+
+void MainWindow::refreshPatients()
+{
+    if (!m_patientModel) return;
+    if (!m_patientModel->select()) {
+        showDatabaseError(QStringLiteral("刷新患者列表失败"), m_patientModel->lastError().text());
+        return;
+    }
+    if (m_proxyModel) m_proxyModel->invalidate();
+    updatePatientCount();
+}
+
+void MainWindow::updatePatientCount()
+{
+    if (!m_patientCountLabel || !m_proxyModel) return;
+    const int count = m_proxyModel->rowCount();
+    if (count == 0) {
+        m_patientCountLabel->setText(QStringLiteral("未找到符合条件的患者记录（共 0 条）"));
+    } else {
+        m_patientCountLabel->setText(QStringLiteral("当前显示 %1 条患者记录").arg(count));
+    }
 }
 
 void MainWindow::showDatabaseError(const QString &operation, const QString &detail)

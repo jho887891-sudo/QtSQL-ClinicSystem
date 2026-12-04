@@ -8,6 +8,9 @@ class QStackedWidget;
 class QLineEdit;
 class QLabel;
 class QPushButton;
+class QTableView;
+class QSqlTableModel;
+class QSortFilterProxyModel;
 
 class MainWindow : public QMainWindow
 {
@@ -19,11 +22,14 @@ private slots:
     void handleLogin();
     void openPatients();
     void logout();
+    void refreshPatients();
+    void updatePatientCount();
 
 private:
     QWidget *createLoginPage();
     QWidget *createHomePage();
     QWidget *createPatientPage();
+    void setupPatientModel();
     void showDatabaseError(const QString &operation, const QString &detail);
 
     DatabaseManager *m_database;
@@ -36,6 +42,11 @@ private:
     QLineEdit *m_passwordEdit;
     QLabel *m_loginMessage;
     QLabel *m_welcomeLabel;
+    QLabel *m_patientCountLabel;
+    QLineEdit *m_searchEdit;
+    QTableView *m_patientView;
+    QSqlTableModel *m_patientModel;
+    QSortFilterProxyModel *m_proxyModel;
 
     QString m_currentUserId;
     QString m_currentFullName;
