@@ -13,6 +13,8 @@ qt_add_executable(QtSQLClinicSystem
     main.cpp
     databasemanager.h databasemanager.cpp
     mainwindow.h mainwindow.cpp
+    patientdialog.h patientdialog.cpp
+    sexdelegate.h sexdelegate.cpp
 )
 
 target_link_libraries(QtSQLClinicSystem PRIVATE Qt6::Widgets Qt6::Sql)

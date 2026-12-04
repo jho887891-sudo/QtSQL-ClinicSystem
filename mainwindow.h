@@ -2,6 +2,7 @@
 #define MAINWINDOW_H
 
 #include <QMainWindow>
+#include <QSqlRecord>
 
 class DatabaseManager;
 class QStackedWidget;
@@ -22,7 +23,11 @@ private slots:
     void handleLogin();
     void openPatients();
     void logout();
+    void addPatient();
+    void editPatient();
+    void deletePatient();
     void refreshPatients();
+    void saveTableChanges();
     void updatePatientCount();
 
 private:
@@ -30,6 +35,8 @@ private:
     QWidget *createHomePage();
     QWidget *createPatientPage();
     void setupPatientModel();
+    bool selectedPatientRecord(QSqlRecord *record, QString *patientId = nullptr) const;
+    bool submitPendingChanges();
     void showDatabaseError(const QString &operation, const QString &detail);
 
     DatabaseManager *m_database;

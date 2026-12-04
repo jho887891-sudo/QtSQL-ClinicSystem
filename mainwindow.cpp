@@ -1,9 +1,12 @@
 #include "mainwindow.h"
 
 #include "databasemanager.h"
+#include "patientdialog.h"
+#include "sexdelegate.h"
 
 #include <QAction>
 #include <QAbstractItemView>
+#include <QDateTime>
 #include <QFormLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -12,6 +15,8 @@
 #include <QPushButton>
 #include <QSortFilterProxyModel>
 #include <QSqlError>
+#include <QSqlQuery>
+#include <QSqlRecord>
 #include <QSqlTableModel>
 #include <QStringList>
 #include <QStackedWidget>
@@ -22,6 +27,7 @@
 #include <QGridLayout>
 #include <QFrame>
 #include <QStatusBar>
+#include <QUuid>
 
 namespace {
 // 提交前请将下面两项替换为自己的真实姓名和学号。
@@ -193,6 +199,10 @@ QWidget *MainWindow::createPatientPage()
     toolbar->setToolButtonStyle(Qt::ToolButtonTextOnly);
     QAction *backAction = toolbar->addAction(QStringLiteral("返回首页"));
     toolbar->addSeparator();
+    QAction *addAction = toolbar->addAction(QStringLiteral("新增患者"));
+    QAction *editAction = toolbar->addAction(QStringLiteral("修改患者"));
+    QAction *deleteAction = toolbar->addAction(QStringLiteral("删除患者"));
+    QAction *saveAction = toolbar->addAction(QStringLiteral("保存表格修改"));
     QAction *refreshAction = toolbar->addAction(QStringLiteral("刷新"));
     toolbar->addSeparator();
     toolbar->addWidget(new QLabel(QStringLiteral("查询："), toolbar));
@@ -206,7 +216,7 @@ QWidget *MainWindow::createPatientPage()
     m_patientView->setAlternatingRowColors(true);
     m_patientView->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_patientView->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_patientView->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_patientView->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
     m_patientView->setSortingEnabled(true);
     m_patientView->horizontalHeader()->setStretchLastSection(true);
     m_patientView->verticalHeader()->setVisible(false);
@@ -221,6 +231,10 @@ QWidget *MainWindow::createPatientPage()
     layout->addWidget(m_patientCountLabel);
 
     connect(backAction, &QAction::triggered, this, [this]() { m_stack->setCurrentWidget(m_homePage); });
+    connect(addAction, &QAction::triggered, this, &MainWindow::addPatient);
+    connect(editAction, &QAction::triggered, this, &MainWindow::editPatient);
+    connect(deleteAction, &QAction::triggered, this, &MainWindow::deletePatient);
+    connect(saveAction, &QAction::triggered, this, &MainWindow::saveTableChanges);
     connect(refreshAction, &QAction::triggered, this, &MainWindow::refreshPatients);
     connect(m_searchEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
         if (m_proxyModel) {
@@ -235,6 +249,7 @@ void MainWindow::setupPatientModel()
 {
     m_patientModel = new QSqlTableModel(this, m_database->database());
     m_patientModel->setTable(QStringLiteral("Patient"));
+    m_patientModel->setEditStrategy(QSqlTableModel::OnManualSubmit);
     m_patientModel->setSort(2, Qt::AscendingOrder);
 
     const QStringList headers = {
@@ -254,6 +269,7 @@ void MainWindow::setupPatientModel()
     m_proxyModel->setFilterKeyColumn(-1);
     m_proxyModel->setFilterCaseSensitivity(Qt::CaseInsensitive);
     m_patientView->setModel(m_proxyModel);
+    m_patientView->setItemDelegateForColumn(3, new SexDelegate(m_patientView));
     m_patientView->hideColumn(0);
     m_patientView->hideColumn(9);
     m_patientView->setColumnWidth(1, 190);
@@ -265,6 +281,10 @@ void MainWindow::setupPatientModel()
     m_patientView->setColumnWidth(7, 130);
     m_patientView->setColumnWidth(8, 65);
 
+    connect(m_patientModel, &QSqlTableModel::dataChanged, this,
+            [this](const QModelIndex &, const QModelIndex &, const QList<int> &) {
+        statusBar()->showMessage(QStringLiteral("表格存在待保存修改，请点击“保存表格修改”。"), 5000);
+    });
     updatePatientCount();
 }
 
@@ -309,6 +329,7 @@ void MainWindow::openPatients()
 
 void MainWindow::logout()
 {
+    if (!submitPendingChanges()) return;
     m_database->addHistory(m_currentUserId, QStringLiteral("用户退出登录"));
     m_currentUserId.clear();
     m_currentFullName.clear();
@@ -316,9 +337,165 @@ void MainWindow::logout()
     m_stack->setCurrentWidget(m_loginPage);
 }
 
+void MainWindow::addPatient()
+{
+    if (!submitPendingChanges()) return;
+    PatientDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    QSqlQuery query(m_database->database());
+    query.prepare(QStringLiteral(
+        "INSERT INTO Patient(ID, ID_CARD, NAME, SEX, DOB, HEIGHT, WEIGHT, MOBILEPHONE, AGE, CREATEDTIMESTAMP) "
+        "VALUES(:id, :card, :name, :sex, :dob, :height, :weight, :phone, :age, :created)"));
+    query.bindValue(QStringLiteral(":id"), QStringLiteral("P") + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    query.bindValue(QStringLiteral(":card"), dialog.idCard());
+    query.bindValue(QStringLiteral(":name"), dialog.patientName());
+    query.bindValue(QStringLiteral(":sex"), dialog.sex());
+    query.bindValue(QStringLiteral(":dob"), dialog.dob());
+    query.bindValue(QStringLiteral(":height"), dialog.height());
+    query.bindValue(QStringLiteral(":weight"), dialog.weight());
+    query.bindValue(QStringLiteral(":phone"), dialog.mobilePhone());
+    query.bindValue(QStringLiteral(":age"), dialog.age());
+    query.bindValue(QStringLiteral(":created"), QDateTime::currentDateTime().toString(Qt::ISODate));
+
+    if (!query.exec()) {
+        showDatabaseError(QStringLiteral("新增患者失败（身份证号可能重复）"), query.lastError().text());
+        return;
+    }
+    m_database->addHistory(m_currentUserId, QStringLiteral("新增患者：%1").arg(dialog.patientName()));
+    refreshPatients();
+    statusBar()->showMessage(QStringLiteral("患者记录新增成功。"), 4000);
+}
+
+bool MainWindow::selectedPatientRecord(QSqlRecord *record, QString *patientId) const
+{
+    if (!m_patientView || !m_proxyModel || !m_patientModel) return false;
+    const QModelIndex proxyIndex = m_patientView->currentIndex();
+    if (!proxyIndex.isValid()) return false;
+    const QModelIndex sourceIndex = m_proxyModel->mapToSource(proxyIndex);
+    if (!sourceIndex.isValid()) return false;
+
+    const QSqlRecord currentRecord = m_patientModel->record(sourceIndex.row());
+    if (record) *record = currentRecord;
+    if (patientId) *patientId = currentRecord.value(QStringLiteral("ID")).toString();
+    return true;
+}
+
+void MainWindow::editPatient()
+{
+    QSqlRecord record;
+    QString patientId;
+    if (!selectedPatientRecord(&record, &patientId)) {
+        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一条患者记录。"));
+        return;
+    }
+    if (!submitPendingChanges()) return;
+
+    QSqlQuery currentRecordQuery(m_database->database());
+    currentRecordQuery.prepare(QStringLiteral("SELECT * FROM Patient WHERE ID = ?"));
+    currentRecordQuery.addBindValue(patientId);
+    if (!currentRecordQuery.exec() || !currentRecordQuery.next()) {
+        showDatabaseError(QStringLiteral("读取待修改患者失败"), currentRecordQuery.lastError().text());
+        return;
+    }
+    record = currentRecordQuery.record();
+
+    PatientDialog dialog(this, record);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    QSqlQuery query(m_database->database());
+    query.prepare(QStringLiteral(
+        "UPDATE Patient SET ID_CARD=:card, NAME=:name, SEX=:sex, DOB=:dob, "
+        "HEIGHT=:height, WEIGHT=:weight, MOBILEPHONE=:phone, AGE=:age WHERE ID=:id"));
+    query.bindValue(QStringLiteral(":card"), dialog.idCard());
+    query.bindValue(QStringLiteral(":name"), dialog.patientName());
+    query.bindValue(QStringLiteral(":sex"), dialog.sex());
+    query.bindValue(QStringLiteral(":dob"), dialog.dob());
+    query.bindValue(QStringLiteral(":height"), dialog.height());
+    query.bindValue(QStringLiteral(":weight"), dialog.weight());
+    query.bindValue(QStringLiteral(":phone"), dialog.mobilePhone());
+    query.bindValue(QStringLiteral(":age"), dialog.age());
+    query.bindValue(QStringLiteral(":id"), patientId);
+
+    if (!query.exec()) {
+        showDatabaseError(QStringLiteral("修改患者失败（身份证号可能重复）"), query.lastError().text());
+        return;
+    }
+    m_database->addHistory(m_currentUserId, QStringLiteral("修改患者：%1").arg(dialog.patientName()));
+    refreshPatients();
+    statusBar()->showMessage(QStringLiteral("患者信息修改成功，列表已刷新。"), 4000);
+}
+
+void MainWindow::deletePatient()
+{
+    QSqlRecord record;
+    QString patientId;
+    if (!selectedPatientRecord(&record, &patientId)) {
+        QMessageBox::information(this, QStringLiteral("提示"), QStringLiteral("请先选择一条患者记录。"));
+        return;
+    }
+    if (!submitPendingChanges()) return;
+
+    QSqlQuery currentRecordQuery(m_database->database());
+    currentRecordQuery.prepare(QStringLiteral("SELECT NAME FROM Patient WHERE ID = ?"));
+    currentRecordQuery.addBindValue(patientId);
+    if (!currentRecordQuery.exec() || !currentRecordQuery.next()) {
+        showDatabaseError(QStringLiteral("读取待删除患者失败"), currentRecordQuery.lastError().text());
+        return;
+    }
+    const QString patientName = currentRecordQuery.value(0).toString();
+    const auto answer = QMessageBox::question(
+        this, QStringLiteral("确认删除"),
+        QStringLiteral("确定删除患者“%1”吗？该操作不可撤销。" ).arg(patientName),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes) return;
+
+    QSqlQuery query(m_database->database());
+    query.prepare(QStringLiteral("DELETE FROM Patient WHERE ID = ?"));
+    query.addBindValue(patientId);
+    if (!query.exec()) {
+        showDatabaseError(QStringLiteral("删除患者失败"), query.lastError().text());
+        return;
+    }
+    m_database->addHistory(m_currentUserId, QStringLiteral("删除患者：%1").arg(patientName));
+    refreshPatients();
+    statusBar()->showMessage(QStringLiteral("患者记录已删除，列表已刷新。"), 4000);
+}
+
+bool MainWindow::submitPendingChanges()
+{
+    if (!m_patientModel || !m_patientModel->isDirty())
+        return true;
+    if (!m_patientModel->submitAll()) {
+        const QString error = m_patientModel->lastError().text();
+        m_patientModel->revertAll();
+        showDatabaseError(QStringLiteral("保存表格修改失败，未提交的修改已撤销"), error);
+        return false;
+    }
+    m_database->addHistory(m_currentUserId, QStringLiteral("通过 TableView 保存患者字段修改"));
+    m_patientModel->select();
+    updatePatientCount();
+    return true;
+}
+
+void MainWindow::saveTableChanges()
+{
+    if (submitPendingChanges())
+        statusBar()->showMessage(QStringLiteral("表格修改已保存到数据库。"), 4000);
+}
+
 void MainWindow::refreshPatients()
 {
     if (!m_patientModel) return;
+    if (m_patientModel->isDirty()) {
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("存在未保存修改"),
+            QStringLiteral("表格中存在尚未保存的修改，是否先保存？选择“否”将放弃这些修改。"),
+            QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Yes);
+        if (answer == QMessageBox::Cancel) return;
+        if (answer == QMessageBox::Yes && !submitPendingChanges()) return;
+        if (answer == QMessageBox::No) m_patientModel->revertAll();
+    }
     if (!m_patientModel->select()) {
         showDatabaseError(QStringLiteral("刷新患者列表失败"), m_patientModel->lastError().text());
         return;
